@@ -2,7 +2,7 @@
 
 Technical change history for the PPX Agent Admin Tools repository. For usage and an overview, read
 [README.md](https://github.com/MikkoKoskinen/ppx-agent-admin-tools/blob/main/README.md); for settings and authentication, [SETTINGS.md](https://github.com/MikkoKoskinen/ppx-agent-admin-tools/blob/main/SETTINGS.md). For the reasoning
-behind non-obvious decisions and bug investigations, see [docs/decisions/](https://github.com/MikkoKoskinen/ppx-agent-admin-tools/blob/main/docs/decisions/README.md).
+behind non-obvious decisions and bug investigations, see the decision records indexed in [README.md § Decisions](https://github.com/MikkoKoskinen/ppx-agent-admin-tools/blob/main/README.md#decisions) (files under `docs/decisions/`).
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims to
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). This is the first tagged release.
@@ -81,6 +81,17 @@ The constants now live inside the functions. The same fix is applied to
 `Get-PPXPowerPlatformToken` (token resource URL), which would otherwise have failed on a mid-run
 401 token refresh. `-WhatIf` / `-Confirm` runs (sequential) were not affected. See
 [ADR-0007](https://github.com/MikkoKoskinen/ppx-agent-admin-tools/blob/main/docs/decisions/0007-parallel-runspaces-and-script-scope.md).
+- **Copilot Credit — Tenant Pool Draw**: the console no longer prints the target-count line twice,
+and the printed report and `.limitations.txt` paths are now clean absolute paths (previously
+`...\private\..\..\..\reports\...`; a relative `-OutputPath` now resolves against the current
+PowerShell location).
+
+### Removed
+
+- Duplicate copies of ADR-0001 … ADR-0006 in the `docs/` root. They were identical to the files in
+`docs/decisions/`, which is where every link points. The CHANGELOG intro link to the decision
+records, which pointed at a non-existent `docs/decisions/README.md`, now points to the index in
+`README.md`.
 
 ## [0.1.0] — 2026-09-13
 

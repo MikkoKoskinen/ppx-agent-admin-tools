@@ -51,6 +51,11 @@ function Export-PPXReport {
         $csvPath = Join-Path $outputFolder "CopilotCreditTenantPool_$timestamp.csv"
     }
 
+    # Normalize to a clean absolute path (collapses the '..\..\..' segments; resolves a relative
+    # -OutputPath against the current PowerShell location) so the printed report path is readable.
+    $csvPath      = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($csvPath)
+    $outputFolder = Split-Path -Parent $csvPath
+
     if ($outputFolder -and -not (Test-Path -Path $outputFolder)) {
         $null = New-Item -ItemType Directory -Path $outputFolder -Force
     }

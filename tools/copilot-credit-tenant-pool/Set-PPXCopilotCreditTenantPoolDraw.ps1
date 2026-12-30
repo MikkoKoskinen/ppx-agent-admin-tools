@@ -349,7 +349,6 @@ No tenant ID configured. This tool never ships with a tenant baked in -- set you
         }
     }
 
-    Write-Host "..$($targets.Count) target environment(s); $mode."
     if ($targets.Count -eq 0) {
         Write-Warning 'No target environments resolved. Nothing to do.'
         return @()
