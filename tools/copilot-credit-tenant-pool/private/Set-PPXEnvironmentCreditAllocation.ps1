@@ -1,8 +1,5 @@
 #Requires -Modules Az.Accounts
 
-$script:PPXLicensingPatchUri        = 'https://api.powerplatform.com/licensing/allocationsByEnvironment'
-$script:PPXLicensingPatchApiVersion = '2024-10-01'
-
 function Set-PPXEnvironmentCreditAllocation {
     <#
     .SYNOPSIS
@@ -46,7 +43,12 @@ function Set-PPXEnvironmentCreditAllocation {
         'Content-Type' = 'application/json'
     }
     $tokenRefreshed = $false
-    $uri  = "${script:PPXLicensingPatchUri}?api-version=${script:PPXLicensingPatchApiVersion}"
+    # Constants live inside the function (not at script scope) because Set-PPXCopilotCreditTenantPoolDraw
+    # rebuilds this function from its source text inside ForEach-Object -Parallel runspaces, where
+    # script-scope variables from this file do not exist.
+    $licensingPatchUri        = 'https://api.powerplatform.com/licensing/allocationsByEnvironment'
+    $licensingPatchApiVersion = '2024-10-01'
+    $uri  = "${licensingPatchUri}?api-version=${licensingPatchApiVersion}"
     $json = $Body | ConvertTo-Json -Depth 10
 
     $attempt = 0

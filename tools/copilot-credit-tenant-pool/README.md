@@ -15,14 +15,12 @@ live tenant: dry runs across a real 20+ environment tenant (all `Action` outcome
 `N/A (no allocation surface)`), and `-CreateAllocationIfMissing` dry run correctly turning one of those
 404 environments into a `WouldCreateAllocation` row. The PATCH endpoint's upsert behaviour (it creates
 an allocation for an environment that has none, rather than 404ing) was independently confirmed
-directly against the live API. `-Apply` itself (writing a `TenantPool` change to an existing
-allocation, and `-Apply` combined with `-CreateAllocationIfMissing`) uses the same, already-verified
-PATCH call but has not yet been run to completion through this cmdlet — do a small `-Apply` on one or
-two environments first before a tenant-wide apply. The `TenantPoolLockedByPolicy` handling is coded
-from Microsoft's documented behaviour but has not yet been exercised against a live policy-locked
-environment either. The concurrent processing added for `-ThrottleLimit` (see below) has been verified
-against mocked reads/writes but not yet run end-to-end against a live tenant — the same "small `-Apply`
-first" caution applies.
+directly against the live API. A tenant-wide `-AllEnvironments -Apply` run with the default concurrent
+processing (`-ThrottleLimit 5`) has been run to completion against a live 25-environment tenant
+(3 `Changed`, 19 `NoChange`, 3 `N/A (no allocation surface)`, no errors). Still unexercised live:
+`-Apply` combined with `-CreateAllocationIfMissing` (the underlying PATCH upsert is confirmed, the
+cmdlet path is not), the post-PATCH read-back verification (tested with mocked reads only), and a
+genuinely `TenantPoolLockedByPolicy`-locked environment (coded from Microsoft's documented behaviour).
 
 ## What it does
 
@@ -223,7 +221,7 @@ One row per target environment.
 | `AllocatedCredits` | The environment's current allocated Copilot Credits (preserved, not changed). Blank when no allocation exists |
 | `TenantPoolDraw_Before` | `True` / `False`, or `Default (True) - …` when there is no allocation / no `TenantPool` rule |
 | `DesiredValue` | The value requested for this run |
-| `TenantPoolDraw_After` | The value in effect after this run (or after `-Apply` would run) |
+| `TenantPoolDraw_After` | With `-Apply`: the value read back from the API after the PATCH — `Pending (read-back: …)` if the new value is not visible yet (replication can take up to ~15 minutes), `Unverified` if the read-back failed. Dry run: what `-Apply` would set |
 | `OtherEnforcementRules` | e.g. `Alert=True; PayGo=False; Deny=False` — shown to prove they were not touched |
 | `Action` | `NoChange` / `WouldChange` / `WouldCreateAllocation` / `Changed` / `CreatedAllocation` / `Skipped (locked by policy)` / `Skipped (declined)` / `N/A (no allocation surface)` / `Error (read)` / `Error (write)` |
 | `Mode` | `DryRun` / `Apply` |
@@ -239,7 +237,8 @@ One row per target environment.
   `N/A (no allocation surface)` — unless `-CreateAllocationIfMissing` is given, which creates a
   fresh `allocated = 0` allocation for them instead.
 - Up to ~15 minutes of replication latency: a read straight after a write may still show the old
-  value. The CSV records the intended post-change value, not a re-read.
+  value. `TenantPoolDraw_After` is read back a few seconds after the write; if the new value is not
+  visible yet it shows `Pending (read-back: …)` — re-run as a dry run later to confirm.
 - Point-in-time: another admin, or a later environment-group rule publish, can change it again.
 - API `licensing/allocationsByEnvironment`, api-version `2024-10-01`, currency `MCSMessages`. The
   enforcement-rule model is subject to change by Microsoft.

@@ -45,6 +45,13 @@ API has no bulk/batch endpoint — every environment still needs its own `GET` a
 `-WhatIf` and `-Confirm` always fall back to the original one-environment-at-a-time loop (PowerShell
 cannot show a `What if:` line or confirmation prompt from inside a parallel runspace), so
 `-ThrottleLimit` only has an effect on a plain `-Apply` run.
+- **Copilot Credit — Tenant Pool Draw**: read-back verification after `-Apply`. After each accepted
+`PATCH`, the new `Confirm-PPXTenantPoolChange` reads the environment again (one re-read after
+3 seconds if needed) and `TenantPoolDraw_After` now records the value the API returns instead of the
+value the run meant to write. Because the licensing API can take up to ~15 minutes to replicate, a
+read-back that still shows the old value is reported as `Pending (read-back: …)` rather than as an
+error; a failed read-back gives `Unverified`. The `.limitations.txt` run summary adds a read-back
+tally (verified / not yet visible / could not be read). Adds one `GET` per changed environment only.
 
 ### Changed
 
@@ -57,6 +64,23 @@ longer supported by this tool.
 observed) and the `-CreateAllocationIfMissing` dry-run path and underlying PATCH upsert behaviour both
 confirmed live. `-Apply` itself (via this cmdlet) and the `TenantPoolLockedByPolicy` path remain
 unexercised in production — see the tool's own README status note.
+- **Copilot Credit — Tenant Pool Draw**: a tenant-wide `-AllEnvironments -Apply` run with concurrent
+processing has now completed against a live 25-environment tenant (3 `Changed`, 19 `NoChange`,
+3 `N/A (no allocation surface)`, no errors). Status notes in the tool's README and solution document
+updated; `-Apply` with `-CreateAllocationIfMissing`, the new read-back step, and the
+`TenantPoolLockedByPolicy` path remain unexercised live.
+
+### Fixed
+
+- **Copilot Credit — Tenant Pool Draw**: every licensing call in a default (concurrent) run failed
+with `Invalid URI: The hostname could not be parsed.`, so every environment was reported
+`Error (read)`. The API URL and api-version were `$script:` variables set at the top of the
+`Get-/Set-PPXEnvironmentCreditAllocation.ps1` files, outside the functions; the
+`ForEach-Object -Parallel` runspaces rebuild only the function bodies, so the URL was empty there.
+The constants now live inside the functions. The same fix is applied to
+`Get-PPXPowerPlatformToken` (token resource URL), which would otherwise have failed on a mid-run
+401 token refresh. `-WhatIf` / `-Confirm` runs (sequential) were not affected. See
+[ADR-0007](https://github.com/MikkoKoskinen/ppx-agent-admin-tools/blob/main/docs/decisions/0007-parallel-runspaces-and-script-scope.md).
 
 ## [0.1.0] — 2026-09-13
 

@@ -10,9 +10,9 @@ using the same delegated-token + Inventory-API pattern as the other two PPX tool
 PPX tool that **writes**. Verified against a live tenant: dry runs across a real 20+ environment
 tenant (all `Action` outcomes observed) and the `-CreateAllocationIfMissing` path and underlying PATCH
 upsert behaviour both confirmed live — see the tool's own [README.md](README.md) status note for the
-full verification detail and what remains unexercised (`-Apply` to completion through this cmdlet, a
-genuinely `TenantPoolLockedByPolicy`-locked environment, and the concurrent `-ThrottleLimit`
-processing against a live tenant).
+full verification detail. A tenant-wide concurrent `-Apply` run has completed against a live tenant;
+still unexercised live: `-Apply` with `-CreateAllocationIfMissing`, the post-PATCH read-back
+verification, and a genuinely `TenantPoolLockedByPolicy`-locked environment.
 
 ---
 
@@ -105,7 +105,7 @@ One row per target environment. Written by `ConvertTo-PPXTenantPoolRow`.
 | `AllocatedCredits` | integer / *(blank)* | The environment's current allocated Copilot Credits, **preserved** unchanged. Blank when no `MCSMessages` allocation exists |
 | `TenantPoolDraw_Before` | `True` / `False` / `Default (True) - no MCSMessages allocation configured` / `Default (True) - no TenantPool rule on the allocation` | Effective current value of "Draw from the available capacity in my tenant" |
 | `DesiredValue` | `True` / `False` | The value requested for this run (`-DrawFromTenantCapacity`) |
-| `TenantPoolDraw_After` | `True` / `False` | The value in effect after the run — after `-Apply`, or what `-Apply` *would* set |
+| `TenantPoolDraw_After` | `True` / `False` / `Pending (read-back: …)` / `Unverified` | With `-Apply`, after a successful PATCH: the value **read back from the API**. `Pending (read-back: …)` when the read-back does not show the new value yet (replication), `Unverified` when the read-back GET failed. Otherwise: the current value (NoChange) or what `-Apply` *would* set (dry run) |
 | `OtherEnforcementRules` | e.g. `Alert=True; PayGo=False; Deny=False` | The non-`TenantPool` rules, shown so the CSV proves they were left alone |
 
 ### Outcome
@@ -139,6 +139,8 @@ Set-PPXCopilotCreditTenantPoolDraw            entry point (tools/copilot-credit-
  ├─ Resolve-PPXTenantPoolChange        pure planner — minimal read-modify-write PATCH body, or NoChange
  ├─ Set-PPXEnvironmentCreditAllocation PATCH licensing/allocationsByEnvironment   (only when -Apply and
  │                                     $PSCmdlet.ShouldProcess; detects TenantPoolLockedByPolicy)
+ ├─ Confirm-PPXTenantPoolChange        after a successful PATCH: GET again (one re-read after 3 s)
+ │                                     and record the value the API returns as TenantPoolDraw_After
  ├─ ConvertTo-PPXTenantPoolRow         one before/after row per environment
  └─ Export-PPXReport                   flat CSV + .limitations.txt run summary
  helper: Get-PPXNestedValue            safe dotted-path property reader
@@ -242,8 +244,20 @@ body must be complete for that currency. The planner is a pure function (no I/O)
   instead (same behavior as before this change); `-ThrottleLimit` only applies to a plain `-Apply`
   run. `-Apply` alone never prompts (`ConfirmImpact = 'Medium'` is below the default
   `ConfirmPreference`), so the common case still runs fully concurrently.
+- **Read-back after write.** After each accepted `PATCH`, the environment is read again and
+  `TenantPoolDraw_After` records what the API returns, not what the run intended. If the new value
+  is not visible yet (one re-read after 3 seconds), the row stays `Changed` / `CreatedAllocation`
+  with `TenantPoolDraw_After = Pending (read-back: …)` — replication can take up to ~15 minutes, so
+  this is not treated as an error. A failed read-back gives `Unverified`. Either way, a later dry run
+  confirms the value (`NoChange`).
 - **Audit trail.** Every run — dry or applied — writes a before/after CSV and a `.limitations.txt`
-  summary (mode, desired value, per-outcome tally, every per-environment error).
+  summary (mode, desired value, per-outcome tally, read-back tally on `-Apply`, every
+  per-environment error).
+- **Functions must be self-contained for the parallel runspaces.** Each `ForEach-Object -Parallel`
+  branch rebuilds the private functions from their source text, so a function may not depend on
+  script-scope variables set elsewhere in its `.ps1` file (they do not exist in the runspace). API
+  URLs and versions are therefore defined inside the functions. See
+  [ADR-0007](../../docs/decisions/0007-parallel-runspaces-and-script-scope.md).
 
 ### 6.7 Environment-group policy lock
 
@@ -283,8 +297,9 @@ See [SETTINGS.md](../../SETTINGS.md).
 | `Resolve-PPXTenantPoolChange` — pure read-modify-write planner | Done; unit-tested against mock allocation shapes |
 | `Set-PPXEnvironmentCreditAllocation` — licensing PATCH + policy-lock detection + 429/401 retry | Done; `TenantPoolLockedByPolicy` surface needs live confirmation |
 | `ConvertTo-PPXTenantPoolRow` / `Export-PPXReport` — CSV + `.limitations.txt` | Done |
-| Concurrent processing (`-ThrottleLimit`, `ForEach-Object -Parallel`) with `-WhatIf`/`-Confirm` sequential fallback | Done; mechanics verified with mocked reads/writes, not yet run against a live tenant |
-| Full-tenant apply run confirmation against a live tenant | Pending |
+| Concurrent processing (`-ThrottleLimit`, `ForEach-Object -Parallel`) with `-WhatIf`/`-Confirm` sequential fallback | Done; confirmed live (tenant-wide dry run and `-Apply`) |
+| `Confirm-PPXTenantPoolChange` — post-PATCH read-back for `TenantPoolDraw_After` | Done; verified with mocked reads (match / still old value / read failure / 404), not yet live |
+| Full-tenant apply run confirmation against a live tenant | Done (25 environments, no errors) |
 
 ## 8. Known limitations
 
@@ -301,7 +316,9 @@ Stated here and in every report run:
 - Environments with no Copilot Credit allocation surface (licensing `GET` → HTTP 404: not a Dataverse
   environment, or not eligible) — `N/A (no allocation surface)`, never written.
 - Up to ~15 minutes of replication latency: a read immediately after a write may still show the old
-  value. The CSV records the intended post-change value, not a re-read.
+  value. `TenantPoolDraw_After` is a read-back taken a few seconds after the write; if it does not
+  show the new value yet it is reported as `Pending (read-back: …)` — re-run as a dry run later to
+  confirm.
 - Point-in-time: another administrator, or a later environment-group rule publish, can change the
   setting again after this run.
 - API `licensing/allocationsByEnvironment`, api-version `2024-10-01`, currency `MCSMessages`. The

@@ -1,8 +1,5 @@
 #Requires -Modules Az.Accounts
 
-$script:PPXLicensingApiBaseUri = 'https://api.powerplatform.com/licensing/allocationsByEnvironment'
-$script:PPXLicensingApiVersion = '2024-10-01'
-
 function Get-PPXEnvironmentCreditAllocation {
     <#
     .SYNOPSIS
@@ -59,9 +56,15 @@ function Get-PPXEnvironmentCreditAllocation {
         [int] $MaxRetries = 4
     )
 
+    # Constants live inside the function (not at script scope) because Set-PPXCopilotCreditTenantPoolDraw
+    # rebuilds this function from its source text inside ForEach-Object -Parallel runspaces, where
+    # script-scope variables from this file do not exist.
+    $licensingApiBaseUri = 'https://api.powerplatform.com/licensing/allocationsByEnvironment'
+    $licensingApiVersion = '2024-10-01'
+
     $headers = @{ Authorization = "Bearer $AccessToken" }
     $tokenRefreshed = $false
-    $uri = "$script:PPXLicensingApiBaseUri/$EnvironmentId`?api-version=$script:PPXLicensingApiVersion"
+    $uri = "$licensingApiBaseUri/$EnvironmentId`?api-version=$licensingApiVersion"
 
     $attempt = 0
     while ($true) {

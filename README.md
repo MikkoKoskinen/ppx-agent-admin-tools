@@ -186,6 +186,7 @@ someone touches the same area.
 | [0004](docs/decisions/0004-owner-resolution-and-managed-agent-placeholder.md) | Owner identity resolution and the managed-agent placeholder |
 | [0005](docs/decisions/0005-custom-connector-usage-data-sources.md) | Custom Connector Usage — data sources and paging bring-up |
 | [0006](docs/decisions/0006-settings-unset-vs-false.md) | Settings: distinguishing "unset" from an explicit `$false` |
+| [0007](docs/decisions/0007-parallel-runspaces-and-script-scope.md) | Parallel runspaces: functions must not depend on script-scope variables |
 
 
 ## License

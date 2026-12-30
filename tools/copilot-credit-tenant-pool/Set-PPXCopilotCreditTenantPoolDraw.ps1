@@ -190,6 +190,7 @@ function Set-PPXCopilotCreditTenantPoolDraw {
     $fnConvertRowSrc    = (${function:ConvertTo-PPXTenantPoolRow}).ToString()
     $fnNestedValueSrc   = (${function:Get-PPXNestedValue}).ToString()
     $fnTokenSrc         = (${function:Get-PPXPowerPlatformToken}).ToString()
+    $fnConfirmSrc       = (${function:Confirm-PPXTenantPoolChange}).ToString()
 
     # Fall back to the shared settings file for any parameter not passed explicitly.
     $settings = Get-PPXSettings -Section 'CopilotCreditTenantPool'
@@ -428,10 +429,6 @@ No tenant ID configured. This tool never ships with a tenant baked in -- set you
 
             try {
                 $null = Set-PPXEnvironmentCreditAllocation -Body $plan.PatchBody -AccessToken $token -TokenFactory $tokenFactory
-                $done = if ($plan.Action -eq 'Create') { 'CreatedAllocation' } else { 'Changed' }
-                $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $plan `
-                            -Action $done -Detail '' -Mode $mode -DesiredValue $rowDesired))
-                Write-Host "  $envName : $done -- TenantPool=$rowDesired"
             }
             catch {
                 $msg = $_.Exception.Message
@@ -446,7 +443,17 @@ No tenant ID configured. This tool never ships with a tenant baked in -- set you
                                 -Action 'Error (write)' -Detail $msg -Mode $mode -DesiredValue $rowDesired))
                     Write-Warning "  $envName : write failed -- $msg"
                 }
+                continue
             }
+
+            # Read back so TenantPoolDraw_After is what the service holds, not what we intended.
+            $verify = Confirm-PPXTenantPoolChange -EnvironmentId $envId -DesiredValue $rowDesired -AccessToken $token -TokenFactory $tokenFactory
+            $plan.AfterValue = $verify.AfterValue
+            $done = if ($plan.Action -eq 'Create') { 'CreatedAllocation' } else { 'Changed' }
+            $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $plan `
+                        -Action $done -Detail $verify.Detail -Mode $mode -DesiredValue $rowDesired))
+            if ($verify.Status -eq 'Verified') { Write-Host "  $envName : $done -- TenantPool=$($verify.AfterValue) (verified)" }
+            else { Write-Warning "  $envName : $done -- $($verify.Detail)" }
         }
         Write-Progress -Activity "Copilot Credit tenant-pool draw ($mode)" -Completed
         $rowArray = $rows.ToArray()
@@ -472,6 +479,7 @@ No tenant ID configured. This tool never ships with a tenant baked in -- set you
             ${function:ConvertTo-PPXTenantPoolRow}          = [scriptblock]::Create($using:fnConvertRowSrc)
             ${function:Get-PPXNestedValue}                  = [scriptblock]::Create($using:fnNestedValueSrc)
             ${function:Get-PPXPowerPlatformToken}           = [scriptblock]::Create($using:fnTokenSrc)
+            ${function:Confirm-PPXTenantPoolChange}         = [scriptblock]::Create($using:fnConfirmSrc)
 
             $detailById   = $using:detailById
             $mode         = $using:mode
@@ -536,10 +544,6 @@ No tenant ID configured. This tool never ships with a tenant baked in -- set you
 
             try {
                 $null = Set-PPXEnvironmentCreditAllocation -Body $plan.PatchBody -AccessToken $token -TokenFactory $tokenFactory
-                $done = if ($plan.Action -eq 'Create') { 'CreatedAllocation' } else { 'Changed' }
-                $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $plan `
-                            -Action $done -Detail '' -Mode $mode -DesiredValue $rowDesired))
-                Write-Host "  $envName : $done -- TenantPool=$rowDesired"
             }
             catch {
                 $msg = $_.Exception.Message
@@ -554,7 +558,17 @@ No tenant ID configured. This tool never ships with a tenant baked in -- set you
                                 -Action 'Error (write)' -Detail $msg -Mode $mode -DesiredValue $rowDesired))
                     Write-Warning "  $envName : write failed -- $msg"
                 }
+                return
             }
+
+            # Read back so TenantPoolDraw_After is what the service holds, not what we intended.
+            $verify = Confirm-PPXTenantPoolChange -EnvironmentId $envId -DesiredValue $rowDesired -AccessToken $token -TokenFactory $tokenFactory
+            $plan.AfterValue = $verify.AfterValue
+            $done = if ($plan.Action -eq 'Create') { 'CreatedAllocation' } else { 'Changed' }
+            $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $plan `
+                        -Action $done -Detail $verify.Detail -Mode $mode -DesiredValue $rowDesired))
+            if ($verify.Status -eq 'Verified') { Write-Host "  $envName : $done -- TenantPool=$($verify.AfterValue) (verified)" }
+            else { Write-Warning "  $envName : $done -- $($verify.Detail)" }
         }
 
         $rowArray = @($concurrentRows)

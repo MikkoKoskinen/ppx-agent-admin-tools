@@ -84,7 +84,13 @@ function Export-PPXReport {
         $lines += ''
     }
     else {
+        $appliedRows = @($rows | Where-Object { $_.Action -in @('Changed', 'CreatedAllocation') })
+        $verified    = @($appliedRows | Where-Object { $_.TenantPoolDraw_After -in @('True', 'False') }).Count
+        $pending     = @($appliedRows | Where-Object { "$($_.TenantPoolDraw_After)" -like 'Pending*' }).Count
+        $unverified  = @($appliedRows | Where-Object { $_.TenantPoolDraw_After -eq 'Unverified' }).Count
         $lines += "$changed environment(s) were changed (PATCH accepted); $locked skipped as locked by an environment-group policy; $($Errors.Count) errored."
+        $lines += "Read-back after PATCH: $verified verified, $pending not yet visible (replication can take up to ~15 minutes), $unverified could not be read back."
+        if ($pending + $unverified -gt 0) { $lines += 'Re-run the same command without -Apply later: confirmed environments show NoChange.' }
         $lines += ''
     }
 
@@ -118,7 +124,8 @@ function Export-PPXReport {
         '  not a Dataverse environment, or not eligible for Copilot Credits) show as'
         '  "N/A (no allocation surface)" and are never written.'
         '- Up to ~15 minutes of replication latency: a read taken immediately after a write may still'
-        '  show the previous value. The CSV records the intended post-change value, not a re-read.'
+        '  show the previous value. TenantPoolDraw_After is read back a few seconds after the write;'
+        '  "Pending (read-back: ...)" means the new value was not visible yet -- confirm with a later dry run.'
         '- Point-in-time: another administrator, or a later environment-group rule publish, can change'
         '  the setting again after this run.'
         '- API: PATCH/GET https://api.powerplatform.com/licensing/allocationsByEnvironment,'
