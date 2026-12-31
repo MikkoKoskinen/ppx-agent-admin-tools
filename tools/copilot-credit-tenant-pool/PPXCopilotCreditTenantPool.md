@@ -12,7 +12,9 @@ tenant (all `Action` outcomes observed) and the `-CreateAllocationIfMissing` pat
 upsert behaviour both confirmed live — see the tool's own [README.md](README.md) status note for the
 full verification detail. A tenant-wide concurrent `-Apply` run has completed against a live tenant;
 still unexercised live: `-Apply` with `-CreateAllocationIfMissing`, the post-PATCH read-back
-verification, and a genuinely `TenantPoolLockedByPolicy`-locked environment.
+verification, and a genuinely `TenantPoolLockedByPolicy`-locked environment. The up-front
+environment-group rule detection (§6.7) is confirmed live: a tenant-wide dry run marked
+every environment in the governed groups `Skipped (locked by policy)` with `GroupRuleGoverned = True`.
 
 ---
 
@@ -96,6 +98,8 @@ One row per target environment. Written by `ConvertTo-PPXTenantPoolRow`.
 | `IsManagedEnvironment` | Inventory, `properties.isManaged` | |
 | `EnvironmentGroup` | Inventory, `properties.environmentGroup` | Blank if not in a group; context for a `Skipped (locked by policy)` row |
 | `EnvironmentGroupId` | Inventory, `properties.environmentGroupId` | |
+| `GroupRuleGoverned` | `True` / `False` / `Unknown` | `True` when the environment's group has a published "Cost controls - Draw from tenant credit pool" rule (§6.7), so the group manages this setting. `False` when not in a group or the group has no such rule. `Unknown` when the group rules could not be read |
+| `GroupRuleValue` | `True` / `False` / *(blank)* | The group rule's value (`DrawFromTenantCreditPool`) when `GroupRuleGoverned = True` |
 
 ### Setting / change
 
@@ -118,7 +122,8 @@ One row per target environment. Written by `ConvertTo-PPXTenantPoolRow`.
 
 `Action` values: `NoChange` (already at the desired value), `WouldChange` / `WouldCreateAllocation`
 (dry run — a change is pending), `Changed` / `CreatedAllocation` (applied), `Skipped (locked by
-policy)` (a published environment-group rule governs the setting — `TenantPoolLockedByPolicy`),
+policy)` (a published environment-group rule governs the setting and the request differs from it —
+detected up front in dry run and `-Apply`, or from a `TenantPoolLockedByPolicy` write error; §6.7),
 `Skipped (declined)` (`-WhatIf`, or declined at a `-Confirm` prompt), `N/A (no allocation surface)`
 (licensing `GET` returned HTTP 404), `Error (read)` / `Error (write)` (any other failure — recorded,
 run continues).
@@ -133,6 +138,9 @@ Set-PPXCopilotCreditTenantPoolDraw            entry point (tools/copilot-credit-
  ├─ Import-PPXTargetCsv                only with -InputCsv — read EnvironmentId (+ optional DesiredValue)
  ├─ Connect-PPXInventoryApi            POST resourcequery — every environment + basic details
  │                                     (target set for -AllEnvironments; display names for the report)
+ ├─ Get-PPXGroupTenantPoolRule         once, for the targets' environment groups: GET governance/
+ │                                     ruleBasedPolicies + .../environmentGroups/{id}/assignments
+ │                                     -> which groups publish the tenant-credit-pool rule (§6.7)
  │  for each target environment (up to -ThrottleLimit concurrently, default 5 -- ForEach-Object
  │  -Parallel; the licensing API has no bulk endpoint, so this is the actual speedup lever):
  ├─ Get-PPXEnvironmentCreditAllocation GET  licensing/allocationsByEnvironment/{id}  (HTTP 404 → $null)
@@ -155,6 +163,7 @@ an HTTP 401.
 | Source | Role |
 | --- | --- |
 | **Power Platform Inventory API** — `POST /resourcequery/resources/query` | Environment list + basic details (target set for `-AllEnvironments`; names / type / group for every row) |
+| **Power Platform governance API** — `GET /governance/ruleBasedPolicies` and `GET /governance/ruleBasedPolicies/environmentGroups/{groupId}/assignments` | Once per run, only when targets are in environment groups: which groups have a published "Draw from tenant credit pool" rule, and its value (§6.7) |
 | **Power Platform licensing API** — `GET /licensing/allocationsByEnvironment/{id}` | Per environment: the current `MCSMessages` allocation (`allocated`, `autoAllocated`) and its enforcement rules (`Alert` / `PayGo` / `TenantPool` / `Deny`) |
 | **Power Platform licensing API** — `PATCH /licensing/allocationsByEnvironment` | Per environment (only with `-Apply`): write back the `MCSMessages` allocation with **only** the `TenantPool` rule changed |
 
@@ -162,7 +171,7 @@ an HTTP 401.
 
 Interactive **delegated** (user) authentication via **Az PowerShell**: `Connect-AzAccount` (only when
 there is no usable Az context) then `Get-AzAccessToken -ResourceUrl https://api.powerplatform.com`.
-All three calls share that resource, so one token serves the whole run; a device-code option
+All calls share that resource, so one token serves the whole run; a device-code option
 (`-UseDeviceAuthentication` / `Common.UseDeviceAuthentication`) exists for the VS Code debugger.
 Requires **Power Platform Administrator** / **Global Administrator** (a role that can manage licensing
 and capacity). Service-principal / unattended auth against this endpoint is a known platform
@@ -261,12 +270,33 @@ body must be complete for that currency. The planner is a pure function (no I/O)
 
 ### 6.7 Environment-group policy lock
 
-If a published **environment-group rule** governs "Draw from the available capacity in my tenant",
-the `PATCH` is rejected with a `TenantPoolLockedByPolicy` error.
-`Set-PPXEnvironmentCreditAllocation` detects that code in the response body and re-throws a
-`LOCKED_BY_POLICY:` message; the entry point turns it into `Action = Skipped (locked by policy)` and
-carries on. Fix: change and republish the group rule, or remove the environment from the group, then
-re-run.
+If an environment group has a published **"Cost controls - Draw from tenant credit pool"** rule, the
+group manages the setting for its environments. The PPAC page then says "This environment is part of
+a group and this setting is managed there", and a `PATCH` is rejected with `TenantPoolLockedByPolicy`.
+
+**Detected up front.** The licensing `GET` has no flag for this, but the rule-based policies API does
+(found by probing a live tenant; see
+[ADR-0008](../../docs/decisions/0008-tenant-pool-group-rule-detection.md)).
+`Get-PPXGroupTenantPoolRule` runs once, before the per-environment loop, for the distinct groups of
+the targets:
+
+1. `GET /governance/ruleBasedPolicies` lists every policy with its rule sets. A policy carries the
+   rule when it has a rule set with id `CostControlsDrawFromTenantCreditPool`; the value is
+   `inputs.DrawFromTenantCreditPool`.
+2. `GET /governance/ruleBasedPolicies/environmentGroups/{groupId}/assignments` gives the policies
+   assigned to each group. The group is governed when one of them carries the rule.
+
+For an environment in a governed group, the row gets `GroupRuleGoverned = True` and
+`GroupRuleValue`. If the current value already equals the request, the action is `NoChange` (with a
+note). Otherwise it is `Skipped (locked by policy)`, in dry run and `-Apply` alike, and no `PATCH` is
+sent; `-Force` does not override this. A failed lookup gives `GroupRuleGoverned = Unknown` and the run
+continues as before.
+
+**Fallback.** `Set-PPXEnvironmentCreditAllocation` still detects `TenantPoolLockedByPolicy` in a
+`PATCH` response and re-throws a `LOCKED_BY_POLICY:` message, which also becomes
+`Skipped (locked by policy)`. This covers a failed lookup or a change in the undocumented rule-set id.
+
+Fix: change and republish the group rule, or remove the environment from the group, then re-run.
 
 ### 6.8 Output
 
@@ -296,6 +326,7 @@ See [SETTINGS.md](../../SETTINGS.md).
 | `Get-PPXEnvironmentCreditAllocation` — licensing GET + 404→$null + 429/401 retry | Done |
 | `Resolve-PPXTenantPoolChange` — pure read-modify-write planner | Done; unit-tested against mock allocation shapes |
 | `Set-PPXEnvironmentCreditAllocation` — licensing PATCH + policy-lock detection + 429/401 retry | Done; `TenantPoolLockedByPolicy` surface needs live confirmation |
+| `Get-PPXGroupTenantPoolRule` — environment-group "Draw from tenant credit pool" rule lookup | Done; identifier confirmed by live read-only probes, tested offline (governed / not governed / group failure / list failure); confirmed live in a tenant-wide dry run |
 | `ConvertTo-PPXTenantPoolRow` / `Export-PPXReport` — CSV + `.limitations.txt` | Done |
 | Concurrent processing (`-ThrottleLimit`, `ForEach-Object -Parallel`) with `-WhatIf`/`-Confirm` sequential fallback | Done; confirmed live (tenant-wide dry run and `-Apply`) |
 | `Confirm-PPXTenantPoolChange` — post-PATCH read-back for `TenantPoolDraw_After` | Done; verified with mocked reads (match / still old value / read failure / 404), not yet live |
@@ -311,8 +342,12 @@ Stated here and in every report run:
   needed to persist `TenantPool = false` on an environment that had no allocation at all.
   Environments left at the default (`TenantPool = true`) with no allocation are reported `NoChange`
   and never written.
-- Environments governed by a published environment-group rule for this setting cannot be changed here
-  (`TenantPoolLockedByPolicy`) — `Skipped (locked by policy)`.
+- Environments governed by a published environment-group rule "Cost controls - Draw from tenant
+  credit pool" cannot be changed here. They are detected up front (`GroupRuleGoverned = True`) and a
+  differing request is `Skipped (locked by policy)` in dry run and `-Apply`, without a write.
+- The group-rule check relies on the rule-set id `CostControlsDrawFromTenantCreditPool` in the
+  rule-based policies API, which Microsoft does not document. If it changes, or the lookup fails
+  (`GroupRuleGoverned = Unknown`), the `TenantPoolLockedByPolicy` write error is still caught.
 - Environments with no Copilot Credit allocation surface (licensing `GET` → HTTP 404: not a Dataverse
   environment, or not eligible) — `N/A (no allocation surface)`, never written.
 - Up to ~15 minutes of replication latency: a read immediately after a write may still show the old
@@ -343,7 +378,8 @@ Stated here and in every report run:
   5.1 is no longer supported.
 - `Az.Accounts` — sign-in and token acquisition
 - Permissions: Power Platform Administrator / Global Administrator (a role that can manage licensing
-  and capacity); must have signed into the Power Platform admin center at least once
+  and capacity); must have signed into the Power Platform admin center at least once. The same role
+  can read the rule-based policies (governance API) used for the group-rule check
 
 ## 10. Relationship to other tools
 

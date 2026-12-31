@@ -13,6 +13,17 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). This is the f
 
 ### Added
 
+- **Copilot Credit — Tenant Pool Draw**: detects environments whose environment group has a
+published "Cost controls - Draw from tenant credit pool" rule, which manages the setting for them.
+New `Get-PPXGroupTenantPoolRule` reads the rule-based policies API once per run
+(`GET governance/ruleBasedPolicies` plus each target group's `assignments`) and finds the rule set
+`CostControlsDrawFromTenantCreditPool`. Two new CSV columns, `GroupRuleGoverned` (`True` / `False` /
+`Unknown`) and `GroupRuleValue`. A governed environment whose value differs from the request is now
+`Skipped (locked by policy)` in dry runs too, with no `PATCH` sent (before, only `-Apply` found out,
+from the `TenantPoolLockedByPolicy` write error, which is still handled as a fallback). The run
+summary counts governed and unchecked environments. Confirmed live in a tenant-wide dry run. The
+rule-set id is undocumented; see
+[ADR-0008](https://github.com/MikkoKoskinen/ppx-agent-admin-tools/blob/main/docs/decisions/0008-tenant-pool-group-rule-detection.md).
 - **Agent SharePoint Connections** (new tool, first version, experimental): `Get-PPXAgentSharePointConnections`
 lists Copilot Studio agents that use SharePoint as a knowledge source, with the SharePoint URLs, one
 row per source. Agents and environments come from the Inventory API (whole tenant, or only the

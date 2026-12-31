@@ -84,6 +84,13 @@ function Export-PPXReport {
     foreach ($g in $byAction) { $lines += "  $($g.Name): $($g.Count)" }
     $lines += ''
 
+    $groupGoverned = @($rows | Where-Object { "$($_.GroupRuleGoverned)" -eq 'True' }).Count
+    $groupUnknown  = @($rows | Where-Object { "$($_.GroupRuleGoverned)" -eq 'Unknown' }).Count
+    if ($groupGoverned + $groupUnknown -gt 0) {
+        $lines += "$groupGoverned target environment(s) are governed by an environment-group 'Draw from tenant credit pool' rule; $groupUnknown could not be checked (GroupRuleGoverned = Unknown)."
+        $lines += ''
+    }
+
     if ($Mode -eq 'DryRun') {
         $lines += "*** DRY RUN -- NOTHING WAS WRITTEN. $wouldChange environment(s) would be changed. Re-run the same command with -Apply to make the change. ***"
         $lines += ''
@@ -121,10 +128,15 @@ function Export-PPXReport {
         '  (TenantPool = True) with no allocation are reported as NoChange and never written.'
         ''
         'Known limitations:'
-        '- Environments governed by a published environment-group rule for this setting cannot be'
-        '  changed here (the API returns TenantPoolLockedByPolicy); they show as'
-        '  "Skipped (locked by policy)". Change/republish the group rule, or remove the environment'
-        '  from the group, then re-run.'
+        '- Environments governed by a published environment-group rule "Cost controls - Draw from'
+        '  tenant credit pool" cannot be changed here. The tool reads the group rules up front'
+        '  (GroupRuleGoverned / GroupRuleValue columns) and reports a differing request as'
+        '  "Skipped (locked by policy)" in dry runs and -Apply, without writing. Change/republish the'
+        '  group rule, or remove the environment from the group, then re-run.'
+        '- The group-rule check relies on the rule-set id CostControlsDrawFromTenantCreditPool in the'
+        '  rule-based policies API, which Microsoft does not document. If it changes, or the lookup'
+        '  fails (GroupRuleGoverned = Unknown), the write error TenantPoolLockedByPolicy is still'
+        '  caught and reported as "Skipped (locked by policy)".'
         '- Environments with no Copilot Credit allocation surface (licensing GET returns HTTP 404 --'
         '  not a Dataverse environment, or not eligible for Copilot Credits) show as'
         '  "N/A (no allocation surface)" and are never written.'

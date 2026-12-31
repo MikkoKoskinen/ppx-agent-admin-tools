@@ -21,6 +21,8 @@ processing (`-ThrottleLimit 5`) has been run to completion against a live 25-env
 `-Apply` combined with `-CreateAllocationIfMissing` (the underlying PATCH upsert is confirmed, the
 cmdlet path is not), the post-PATCH read-back verification (tested with mocked reads only), and a
 genuinely `TenantPoolLockedByPolicy`-locked environment (coded from Microsoft's documented behaviour).
+The up-front environment-group rule check (`GroupRuleGoverned` / `GroupRuleValue`) is confirmed live: a tenant-wide dry run marked every
+environment in the governed groups `Skipped (locked by policy)` with `GroupRuleGoverned = True`.
 
 ## What it does
 
@@ -43,8 +45,10 @@ written back unchanged.
 - Change the allocated credit amount, or the `Alert` / `PayGo` / `Deny` rules — those pass through
   untouched.
 - Manage agent-level monthly limits, pay-as-you-go billing plans, or environment-group rules.
-- Override a **published environment-group rule** for this setting — the API rejects that
-  (`TenantPoolLockedByPolicy`); such environments are reported as `Skipped (locked by policy)`.
+- Override a **published environment-group rule** "Cost controls - Draw from tenant credit pool" —
+  the group manages the setting and the API rejects a change (`TenantPoolLockedByPolicy`). The tool
+  reads the group rules before it starts (`GroupRuleGoverned` / `GroupRuleValue` columns) and reports
+  a differing request as `Skipped (locked by policy)`, in dry runs too, without writing.
 - Anything for environments with no Copilot Credit allocation surface (licensing `GET` → HTTP 404) —
   reported as `N/A (no allocation surface)` — *unless* `-CreateAllocationIfMissing` is given (see
   below).
@@ -61,6 +65,8 @@ written back unchanged.
 - Power Platform Administrator or Global Administrator (a role that can manage licensing and
   capacity)
 - Must have signed into the Power Platform admin center at least once
+- The same role reads the environment-group rules (rule-based policies in the governance API) for
+  the group-rule check
 
 ## Usage
 
@@ -217,6 +223,8 @@ One row per target environment.
 | `EnvironmentType` | Production / Sandbox / Trial / Developer / Default / Dataverse for Teams |
 | `IsManagedEnvironment` | `properties.isManaged` |
 | `EnvironmentGroup` / `EnvironmentGroupId` | Blank if the environment is not in a group — useful context for a `Skipped (locked by policy)` row |
+| `GroupRuleGoverned` | `True` when the environment's group has a published "Cost controls - Draw from tenant credit pool" rule, so the group manages this setting. `False` when not in a group or the group has no such rule. `Unknown` when the group rules could not be read |
+| `GroupRuleValue` | The group rule's value (`True` / `False`) when `GroupRuleGoverned = True`; blank otherwise |
 | `CurrencyType` | Always `MCSMessages` |
 | `AllocatedCredits` | The environment's current allocated Copilot Credits (preserved, not changed). Blank when no allocation exists |
 | `TenantPoolDraw_Before` | `True` / `False`, or `Default (True) - …` when there is no allocation / no `TenantPool` rule |
@@ -232,7 +240,13 @@ One row per target environment.
 - Only the `TenantPool` rule is written; `allocated`, `autoAllocated`, and the other enforcement
   rules are echoed back unchanged.
 - Environments governed by a published environment-group rule for this setting cannot be changed
-  here (`TenantPoolLockedByPolicy`) — `Skipped (locked by policy)`.
+  here. They are detected up front (`GroupRuleGoverned = True`) and a differing request is
+  `Skipped (locked by policy)` in dry run and `-Apply`; the `TenantPoolLockedByPolicy` write error is
+  still caught as a fallback.
+- The group-rule check uses the rule-set id `CostControlsDrawFromTenantCreditPool` from the
+  rule-based policies API, which Microsoft does not document
+  ([ADR-0008](../../docs/decisions/0008-tenant-pool-group-rule-detection.md)). If it changes, or
+  the lookup fails (`GroupRuleGoverned = Unknown`), only the write-error fallback is left.
 - Environments with no Copilot Credit allocation surface (HTTP 404) are never written —
   `N/A (no allocation surface)` — unless `-CreateAllocationIfMissing` is given, which creates a
   fresh `allocated = 0` allocation for them instead.
