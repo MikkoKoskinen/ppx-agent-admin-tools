@@ -6,11 +6,12 @@ in Power Platform. Part of the [PPX](../../README.md) tool collection.
 Solution and high-level technical description:
 [PPXAgentGovernanceBaseline.md](PPXAgentGovernanceBaseline.md).
 
-**Status: Experimental — partial implementation.** Inventory API connectivity, schema assembly, and
-CSV export are built — 43 columns per agent, most field paths confirmed against a live tenant
-response on 2026-09-03. Connector-tier resolution, owner resolution, and the DLP coverage flag are
-not yet implemented (see inline `# TODO` markers in `private/*.ps1`), so `OwnerName`, `OwnerUPN`,
-`OwnerAccountStatus`, `PremiumConnectorCount`, and `HasZeroDlpCoverage` are blank in every row.
+**Status: Production tested.** Inventory API connectivity, schema assembly, owner resolution
+(Microsoft Graph: `OwnerName` / `OwnerUPN` / `OwnerAccountStatus`), and CSV export are built and run
+against a live tenant — 43 columns per agent, most field paths confirmed against a live tenant
+response on 2026-09-03. Connector-tier resolution and the DLP coverage flag are not yet implemented
+(see inline `# TODO` markers in `private/*.ps1`), so `PremiumConnectorCount` and
+`HasZeroDlpCoverage` are blank in every row.
 `IdentityModel`'s "Legacy Entra app" / "None" branches, and the item shape of `Channels`/`Triggers`/
 `Flows` for populated arrays, are still inferred rather than confirmed — see
 [Known limitations](#known-limitations).
@@ -109,9 +110,9 @@ parameters when needed.
 - Up to ~15 minutes of replication latency between a real-world change and inventory reflecting it.
 - Auth is interactive delegated only; service-principal/unattended auth against this endpoint is not
   supported cleanly by the platform at time of writing (see solution description §10).
-- `OwnerName`, `OwnerUPN`, `OwnerAccountStatus`, `PremiumConnectorCount`, and `HasZeroDlpCoverage` are
-  blank in every row — the Graph owner lookup, connector-tier resolution, and DLP coverage flag are
-  not implemented yet. The raw `OwnerId` GUID is included in the meantime.
+- `PremiumConnectorCount` and `HasZeroDlpCoverage` are blank in every row — connector-tier
+  resolution and the DLP coverage flag are not implemented yet. Owner columns are resolved via
+  Microsoft Graph; the raw `OwnerId` GUID is always included as well.
 - `EnvironmentGroup` is blank — not currently projected by the Inventory API query.
 - `IdentityModel`'s `"Entra Agent ID/Blueprint"` value is confirmed (from `entraAgentId`/
   `entraAgentBlueprintId` presence); its `"Legacy Entra app"` / `"None"` branches are inferred from

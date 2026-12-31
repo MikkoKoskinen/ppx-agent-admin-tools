@@ -1,6 +1,6 @@
 # 0008 — Tenant Pool Draw: detecting the environment-group "Draw from tenant credit pool" rule
 
-**Status:** Resolved · **First landed:** post-0.1.0
+**Status:** Resolved · **First landed:** 0.5.0
 
 ## Context
 

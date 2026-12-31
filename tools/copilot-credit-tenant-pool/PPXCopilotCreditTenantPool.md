@@ -98,7 +98,7 @@ One row per target environment. Written by `ConvertTo-PPXTenantPoolRow`.
 | `IsManagedEnvironment` | Inventory, `properties.isManaged` | |
 | `EnvironmentGroup` | Inventory, `properties.environmentGroup` | Blank if not in a group; context for a `Skipped (locked by policy)` row |
 | `EnvironmentGroupId` | Inventory, `properties.environmentGroupId` | |
-| `GroupRuleGoverned` | `True` / `False` / `Unknown` | `True` when the environment's group has a published "Cost controls - Draw from tenant credit pool" rule (§6.7), so the group manages this setting. `False` when not in a group or the group has no such rule. `Unknown` when the group rules could not be read |
+| `GroupRuleGoverned` | `True` / `False` / `Unknown` | `True` when the environment's group has a published "Cost controls - Draw from tenant credit pool" rule (§6.7), so the group manages this setting. `False` when not in a group or the group has no such rule. `Unknown` when the group rules could not be read, or the environment is not in the Inventory list (its group is not known) |
 | `GroupRuleValue` | `True` / `False` / *(blank)* | The group rule's value (`DrawFromTenantCreditPool`) when `GroupRuleGoverned = True` |
 
 ### Setting / change

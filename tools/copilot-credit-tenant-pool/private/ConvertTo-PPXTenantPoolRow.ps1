@@ -27,7 +27,7 @@ function ConvertTo-PPXTenantPoolRow {
     .PARAMETER GroupRule
         The environment's group entry from Get-PPXGroupTenantPoolRule ($null when the environment
         has no group or the lookup did not run). Fills GroupRuleGoverned / GroupRuleValue:
-        GroupRuleGoverned is False with no group, Unknown when the lookup failed, else True/False.
+        GroupRuleGoverned is False with no group, Unknown when the lookup failed or the environment is not in the Inventory list, else True/False.
         GroupRuleValue is the group rule's DrawFromTenantCreditPool value when governed.
     #>
     [CmdletBinding()]
@@ -50,7 +50,9 @@ function ConvertTo-PPXTenantPoolRow {
     )
 
     $groupId = [string] (Get-PPXNestedValue $EnvironmentDetail 'properties.environmentGroupId' -Default '')
-    $governed = if (-not $groupId) { 'False' }
+    # No Inventory record -> the group (and so the group-rule lookup) is unknown, not "no group".
+    $governed = if ($null -eq $EnvironmentDetail) { 'Unknown' }
+                elseif (-not $groupId) { 'False' }
                 elseif ($null -eq $GroupRule -or $null -eq $GroupRule.Governed) { 'Unknown' }
                 else { "$([bool] $GroupRule.Governed)" }
     $groupValue = if ($governed -eq 'True' -and $null -ne $GroupRule.Value) { "$([bool] $GroupRule.Value)" } else { '' }
