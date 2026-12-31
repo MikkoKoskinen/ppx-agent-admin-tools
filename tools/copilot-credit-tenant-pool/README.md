@@ -223,7 +223,7 @@ One row per target environment.
 | `EnvironmentType` | Production / Sandbox / Trial / Developer / Default / Dataverse for Teams |
 | `IsManagedEnvironment` | `properties.isManaged` |
 | `EnvironmentGroup` / `EnvironmentGroupId` | Blank if the environment is not in a group — useful context for a `Skipped (locked by policy)` row |
-| `GroupRuleGoverned` | `True` when the environment's group has a published "Cost controls - Draw from tenant credit pool" rule, so the group manages this setting. `False` when not in a group or the group has no such rule. `Unknown` when the group rules could not be read |
+| `GroupRuleGoverned` | `True` when the environment's group has a published "Cost controls - Draw from tenant credit pool" rule, so the group manages this setting. `False` when not in a group or the group has no such rule. `Unknown` when the group rules could not be read, or the environment is not in the Inventory list (its group is not known) |
 | `GroupRuleValue` | The group rule's value (`True` / `False`) when `GroupRuleGoverned = True`; blank otherwise |
 | `CurrencyType` | Always `MCSMessages` |
 | `AllocatedCredits` | The environment's current allocated Copilot Credits (preserved, not changed). Blank when no allocation exists |

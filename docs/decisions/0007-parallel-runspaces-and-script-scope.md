@@ -1,6 +1,6 @@
 # 0007 — Parallel runspaces: functions must not depend on script-scope variables
 
-**Status:** Resolved · **First landed:** post-0.1.0
+**Status:** Resolved · **First landed:** 0.5.0
 
 ## Context
 

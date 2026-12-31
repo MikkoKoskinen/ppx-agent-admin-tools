@@ -28,8 +28,9 @@ here.
 The opening artifact for a governance engagement: `Get-PPXAgentGovernanceBaseline` produces one flat,
 exportable CSV that assembles data the admin center either doesn't show at all or requires manual
 cross-screen navigation to piece together. Inventory API connectivity, schema assembly, and CSV export
-work end-to-end; connector-tier resolution, owner resolution, and the DLP-coverage flag are not built
-yet, so those columns are blank in every row for now. Point-in-time, read-only.
+work end-to-end, and owners are resolved via Microsoft Graph; connector-tier resolution and the
+DLP-coverage flag are not built yet, so those two columns are blank in every row for now.
+Point-in-time, read-only.
 
 → [Full usage & setup](tools/agent-governance-baseline/README.md) · [Solution & technical description](tools/agent-governance-baseline/PPXAgentGovernanceBaseline.md)
 

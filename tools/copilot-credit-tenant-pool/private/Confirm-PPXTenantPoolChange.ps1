@@ -68,7 +68,9 @@ function Confirm-PPXTenantPoolChange {
             # Only BeforeValue/BeforeLabel are used: the effective value the service now returns.
             $actual  = Resolve-PPXTenantPoolChange -CurrentAllocation $readBack -EnvironmentId $EnvironmentId -DesiredValue $DesiredValue
             $after   = $actual.BeforeLabel
-            $matched = ($actual.BeforeValue -eq $DesiredValue)
+            # Only an explicit rule counts: we just wrote one, so a 'Default (True) - ...' label
+            # (no TenantPool rule visible yet) means the write has not replicated yet.
+            $matched = ($after -in @('True', 'False')) -and ($actual.BeforeValue -eq $DesiredValue)
         }
 
         if ($matched) {

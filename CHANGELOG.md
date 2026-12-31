@@ -5,11 +5,19 @@ Technical change history for the PPX Agent Admin Tools repository. For usage and
 behind non-obvious decisions and bug investigations, see the decision records indexed in [README.md § Decisions](https://github.com/MikkoKoskinen/ppx-agent-admin-tools/blob/main/README.md#decisions) (files under `docs/decisions/`).
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims to
-follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). This is the first tagged release.
+follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
 ## [Unreleased]
+
+## [0.5.0] — 2026-12-31
+
+This release officially covers **Agent Governance Baseline** (from 0.1.0) and **Copilot Credit —
+Tenant Pool Draw**, both production-tested. **Custom Connector Usage** and **Agent SharePoint
+Connections** ship in the same tag as previews (Experimental) — included, but not part of what this
+release considers ready for use. There is no separate pre-release package. See the status table in
+[README.md](https://github.com/MikkoKoskinen/ppx-agent-admin-tools/blob/main/README.md#tools).
 
 ### Added
 
@@ -66,6 +74,10 @@ tally (verified / not yet visible / could not be read). Adds one `GET` per chang
 
 ### Changed
 
+- **Agent Governance Baseline**: the tool README's status line now matches the root README
+(*Production tested*) and no longer lists owner resolution as missing — `OwnerName` / `OwnerUPN` /
+`OwnerAccountStatus` are resolved via Microsoft Graph since 0.1.0. Only `PremiumConnectorCount` and
+`HasZeroDlpCoverage` remain blank.
 - **BREAKING**: **Copilot Credit — Tenant Pool Draw** now requires **PowerShell 7.0+**
 (`ForEach-Object -Parallel`, used for the new concurrent processing). Windows PowerShell 5.1 is no
 longer supported by this tool.
@@ -83,6 +95,13 @@ updated; `-Apply` with `-CreateAllocationIfMissing`, the new read-back step, and
 
 ### Fixed
 
+- **Copilot Credit — Tenant Pool Draw**: on HTTP 429 the server's `Retry-After` was never used, so
+every retry waited the default 5 seconds. PowerShell 7's response headers have no string indexer,
+so the value now comes from the typed `Headers.RetryAfter` (seconds or a date). Fixed in the
+licensing GET and PATCH and in the new group-rule lookup.
+- **Copilot Credit — Tenant Pool Draw**: the post-PATCH read-back counted a `Default (True) - …`
+label (no `TenantPool` rule visible yet) as verified. It is now `Pending (read-back: …)`, so the
+read-back tally adds up.
 - **Copilot Credit — Tenant Pool Draw**: every licensing call in a default (concurrent) run failed
 with `Invalid URI: The hostname could not be parsed.`, so every environment was reported
 `Error (read)`. The API URL and api-version were `$script:` variables set at the top of the

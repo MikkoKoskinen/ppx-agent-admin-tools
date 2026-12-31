@@ -84,8 +84,11 @@ function Get-PPXEnvironmentCreditAllocation {
             if ($status -eq 429 -and $attempt -le $MaxRetries) {
                 $retryAfter = 5
                 try {
-                    $ra = $_.Exception.Response.Headers['Retry-After']
-                    if ($ra) { $retryAfter = [int] $ra }
+                    # PowerShell 7: Headers is HttpResponseHeaders (no string indexer); use the
+                    # typed RetryAfter value (delta seconds or an HTTP date).
+                    $ra = $_.Exception.Response.Headers.RetryAfter
+                    if ($ra -and $ra.Delta) { $retryAfter = [int] [Math]::Max(1, [Math]::Ceiling($ra.Delta.TotalSeconds)) }
+                    elseif ($ra -and $ra.Date) { $retryAfter = [int] [Math]::Max(1, [Math]::Ceiling(($ra.Date - [DateTimeOffset]::UtcNow).TotalSeconds)) }
                 }
                 catch { }
                 Write-Verbose "429 from licensing API for $EnvironmentId; retry $attempt/$MaxRetries after ${retryAfter}s."

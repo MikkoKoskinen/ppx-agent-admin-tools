@@ -77,8 +77,11 @@ function Get-PPXGroupTenantPoolRule {
                 if ($status -eq 429 -and $attempt -le $MaxRetries) {
                     $retryAfter = 5
                     try {
-                        $ra = $_.Exception.Response.Headers['Retry-After']
-                        if ($ra) { $retryAfter = [int] "$ra" }
+                        # PowerShell 7: Headers is HttpResponseHeaders (no string indexer); use the
+                        # typed RetryAfter value (delta seconds or an HTTP date).
+                        $ra = $_.Exception.Response.Headers.RetryAfter
+                        if ($ra -and $ra.Delta) { $retryAfter = [int] [Math]::Max(1, [Math]::Ceiling($ra.Delta.TotalSeconds)) }
+                        elseif ($ra -and $ra.Date) { $retryAfter = [int] [Math]::Max(1, [Math]::Ceiling(($ra.Date - [DateTimeOffset]::UtcNow).TotalSeconds)) }
                     }
                     catch { }
                     Write-Verbose "429 from governance API; retry $attempt/$MaxRetries after ${retryAfter}s."
@@ -97,6 +100,28 @@ function Get-PPXGroupTenantPoolRule {
         }
     }
 
+    # Every .value item across all pages. Stops on a repeated nextLink and after $maxPages pages
+    # (throws, so the caller marks the affected groups Unknown instead of hanging).
+    $maxPages    = 100
+    $getAllPages = {
+        param([string] $Uri)
+        $items = [System.Collections.Generic.List[object]]::new()
+        $seen  = [System.Collections.Generic.HashSet[string]]::new()
+        $pages = 0
+        while ($Uri) {
+            if (-not $seen.Add($Uri)) { throw "Governance API returned a repeated nextLink ($Uri)." }
+            if (++$pages -gt $maxPages) { throw "Governance API paging exceeded $maxPages pages." }
+            $page = & $invokeGet $Uri
+            foreach ($item in @($page.value)) { if ($null -ne $item) { $items.Add($item) } }
+            $next = $null
+            foreach ($p in '@odata.nextLink', 'nextLink') {
+                if ($page.PSObject.Properties[$p] -and $page.$p) { $next = [string] $page.$p; break }
+            }
+            $Uri = $next
+        }
+        , $items.ToArray()
+    }
+
     $result   = @{}
     $groupIds = @($GroupId | Where-Object { $_ } | Select-Object -Unique)
     if ($groupIds.Count -eq 0) { return $result }
@@ -104,25 +129,23 @@ function Get-PPXGroupTenantPoolRule {
     # --- 1. policies that carry the rule -> value --------------------------------------------
     $rulePolicies = @{}
     try {
-        $uri = "${governanceApiBaseUri}?api-version=${governanceApiVersion}"
-        while ($uri) {
-            $page = & $invokeGet $uri
-            foreach ($policy in @($page.value)) {
-                foreach ($rs in @($policy.ruleSets)) {
-                    if ($rs -and "$($rs.id)" -eq $ruleSetId) {
-                        $value = $null
-                        if ($rs.inputs -and $rs.inputs.PSObject.Properties[$inputName]) {
-                            $value = [bool] $rs.inputs.$inputName
+        $policies = & $getAllPages "${governanceApiBaseUri}?api-version=${governanceApiVersion}"
+        foreach ($policy in @($policies)) {
+            foreach ($rs in @($policy.ruleSets)) {
+                if ($rs -and "$($rs.id)" -eq $ruleSetId) {
+                    # A [bool] cast would turn the string "false" into $true; parse strings instead.
+                    $value = $null
+                    if ($rs.inputs -and $rs.inputs.PSObject.Properties[$inputName]) {
+                        $raw = $rs.inputs.$inputName
+                        if ($raw -is [bool]) { $value = $raw }
+                        else {
+                            $parsed = $false
+                            if ([bool]::TryParse("$raw".Trim(), [ref] $parsed)) { $value = $parsed }
                         }
-                        $rulePolicies["$($policy.id)"] = $value
                     }
+                    $rulePolicies["$($policy.id)"] = $value
                 }
             }
-            $next = $null
-            foreach ($p in '@odata.nextLink', 'nextLink') {
-                if ($page.PSObject.Properties[$p] -and $page.$p) { $next = [string] $page.$p; break }
-            }
-            $uri = $next
         }
     }
     catch {
@@ -138,8 +161,8 @@ function Get-PPXGroupTenantPoolRule {
     foreach ($g in $groupIds) {
         try {
             $uri = "$governanceApiBaseUri/environmentGroups/$g/assignments?includeRuleSetCounts=true&api-version=$governanceApiVersion"
-            $assignments = & $invokeGet $uri
-            $hit = @($assignments.value | Where-Object { $_ -and $rulePolicies.ContainsKey("$($_.policyId)") } | Select-Object -First 1)
+            $assignments = & $getAllPages $uri
+            $hit = @($assignments | Where-Object { $_ -and $rulePolicies.ContainsKey("$($_.policyId)") } | Select-Object -First 1)
             if ($hit.Count -gt 0) {
                 $policyId = "$($hit[0].policyId)"
                 $result[$g] = [PSCustomObject]@{ GroupId = $g; Governed = $true; Value = $rulePolicies[$policyId]; PolicyId = $policyId; Error = '' }
