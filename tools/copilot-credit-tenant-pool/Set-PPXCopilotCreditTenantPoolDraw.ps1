@@ -190,6 +190,7 @@ function Set-PPXCopilotCreditTenantPoolDraw {
     $fnConvertRowSrc    = (${function:ConvertTo-PPXTenantPoolRow}).ToString()
     $fnNestedValueSrc   = (${function:Get-PPXNestedValue}).ToString()
     $fnTokenSrc         = (${function:Get-PPXPowerPlatformToken}).ToString()
+    $fnConfirmSrc       = (${function:Confirm-PPXTenantPoolChange}).ToString()
 
     # Fall back to the shared settings file for any parameter not passed explicitly.
     $settings = Get-PPXSettings -Section 'CopilotCreditTenantPool'
@@ -348,10 +349,26 @@ No tenant ID configured. This tool never ships with a tenant baked in -- set you
         }
     }
 
-    Write-Host "..$($targets.Count) target environment(s); $mode."
     if ($targets.Count -eq 0) {
         Write-Warning 'No target environments resolved. Nothing to do.'
         return @()
+    }
+
+    # --- environment-group "Draw from tenant credit pool" rule ---------------------------------
+    # A published group rule makes the environment-level TenantPool value read-only. Look it up
+    # once per distinct group of the targets (one policy-list call + one call per group), so the
+    # report shows it and governed environments are skipped up front -- in dry runs too.
+    $groupRules = @{}
+    $targetGroupIds = @($targets | ForEach-Object {
+            if ($detailById.ContainsKey($_)) { [string] (Get-PPXNestedValue $detailById[$_] 'properties.environmentGroupId' -Default '') }
+        } | Where-Object { $_ } | Select-Object -Unique)
+    if ($targetGroupIds.Count -gt 0) {
+        Write-Host '..reading environment-group rules (rule-based policies API).'
+        $groupRules = Get-PPXGroupTenantPoolRule -GroupId $targetGroupIds -AccessToken $token -TokenFactory $tokenFactory
+        $governedGroups = @($groupRules.Values | Where-Object { $_.Governed -eq $true }).Count
+        $unknownGroups  = @($groupRules.Values | Where-Object { $null -eq $_.Governed }).Count
+        Write-Host ("  {0} environment group(s); {1} with a published 'Draw from tenant credit pool' rule{2}." -f `
+                $targetGroupIds.Count, $governedGroups, $(if ($unknownGroups) { "; $unknownGroups could not be read (GroupRuleGoverned = Unknown)" }))
     }
 
     # --- per-environment: read -> plan -> (apply) ---------------------------------------------
@@ -379,6 +396,8 @@ No tenant ID configured. This tool never ships with a tenant baked in -- set you
             $detail  = if ($detailById.ContainsKey($envId)) { $detailById[$envId] } else { $null }
             $envName = [string] (Get-PPXNestedValue $detail 'properties.displayName' -Default $envId)
             $rowDesired = if ($desiredBound) { [bool] $DrawFromTenantCapacity } else { [bool] $perRowDesired[$envId] }
+            $groupId    = [string] (Get-PPXNestedValue $detail 'properties.environmentGroupId' -Default '')
+            $groupRule  = if ($groupId -and $groupRules.ContainsKey($groupId)) { $groupRules[$groupId] } else { $null }
             Write-Progress -Activity "Copilot Credit tenant-pool draw ($mode)" -Status "$i / $($targets.Count) : $envName" -PercentComplete (($i / [Math]::Max($targets.Count, 1)) * 100)
 
             try {
@@ -387,7 +406,7 @@ No tenant ID configured. This tool never ships with a tenant baked in -- set you
             catch {
                 $errors[$envId] = $_.Exception.Message
                 $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $null `
-                            -Action 'Error (read)' -Detail $_.Exception.Message -Mode $mode -DesiredValue $rowDesired))
+                            -Action 'Error (read)' -Detail $_.Exception.Message -Mode $mode -DesiredValue $rowDesired -GroupRule $groupRule))
                 Write-Warning "  $envName : read failed -- $($_.Exception.Message)"
                 continue
             }
@@ -396,15 +415,35 @@ No tenant ID configured. This tool never ships with a tenant baked in -- set you
                 $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $null `
                             -Action 'N/A (no allocation surface)' `
                             -Detail 'Licensing GET returned HTTP 404 -- no Copilot Credit allocation surface for this environment. Pass -CreateAllocationIfMissing to create one.' `
-                            -Mode $mode -DesiredValue $rowDesired))
+                            -Mode $mode -DesiredValue $rowDesired -GroupRule $groupRule))
                 continue
             }
 
             $plan = Resolve-PPXTenantPoolChange -CurrentAllocation $current -EnvironmentId $envId -DesiredValue $rowDesired -Force:$Force
 
+            # A published environment-group rule manages this setting: never PATCH (the API would
+            # reject it with TenantPoolLockedByPolicy), in dry run and -Apply alike. -Force does
+            # not override this.
+            if ($groupRule -and $groupRule.Governed -eq $true) {
+                $groupValue = if ($null -ne $groupRule.Value) { "$($groupRule.Value)" } else { 'unknown' }
+                if ($plan.Action -eq 'NoChange' -or "$($plan.BeforeValue)" -eq "$rowDesired") {
+                    $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $plan `
+                                -Action 'NoChange' -Detail "Already at the desired value. Managed by environment group rule (DrawFromTenantCreditPool=$groupValue)." `
+                                -Mode $mode -DesiredValue $rowDesired -GroupRule $groupRule))
+                    continue
+                }
+                $plan.AfterValue = $plan.BeforeValue
+                $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $plan `
+                            -Action 'Skipped (locked by policy)' `
+                            -Detail "This environment is part of environment group $groupId, whose published rule 'Cost controls - Draw from tenant credit pool' (DrawFromTenantCreditPool=$groupValue) manages this setting. Change the group rule, or remove the environment from the group." `
+                            -Mode $mode -DesiredValue $rowDesired -GroupRule $groupRule))
+                Write-Warning "  $envName : managed by environment-group rule (DrawFromTenantCreditPool=$groupValue) -- skipped."
+                continue
+            }
+
             if ($plan.Action -eq 'NoChange') {
                 $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $plan `
-                            -Action 'NoChange' -Detail 'Already at the desired value.' -Mode $mode -DesiredValue $rowDesired))
+                            -Action 'NoChange' -Detail 'Already at the desired value.' -Mode $mode -DesiredValue $rowDesired -GroupRule $groupRule))
                 continue
             }
 
@@ -414,7 +453,7 @@ No tenant ID configured. This tool never ships with a tenant baked in -- set you
                     "No MCSMessages allocation exists; -Apply would create one with allocated=0 and TenantPool=$rowDesired."
                 } else { '' }
                 $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $plan `
-                            -Action $would -Detail $note -Mode $mode -DesiredValue $rowDesired))
+                            -Action $would -Detail $note -Mode $mode -DesiredValue $rowDesired -GroupRule $groupRule))
                 continue
             }
 
@@ -422,31 +461,37 @@ No tenant ID configured. This tool never ships with a tenant baked in -- set you
             if (-not $PSCmdlet.ShouldProcess($target, 'PATCH licensing/allocationsByEnvironment')) {
                 $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $plan `
                             -Action 'Skipped (declined)' -Detail '-WhatIf / declined at the confirmation prompt.' `
-                            -Mode $mode -DesiredValue $rowDesired))
+                            -Mode $mode -DesiredValue $rowDesired -GroupRule $groupRule))
                 continue
             }
 
             try {
                 $null = Set-PPXEnvironmentCreditAllocation -Body $plan.PatchBody -AccessToken $token -TokenFactory $tokenFactory
-                $done = if ($plan.Action -eq 'Create') { 'CreatedAllocation' } else { 'Changed' }
-                $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $plan `
-                            -Action $done -Detail '' -Mode $mode -DesiredValue $rowDesired))
-                Write-Host "  $envName : $done -- TenantPool=$rowDesired"
             }
             catch {
                 $msg = $_.Exception.Message
                 if ($msg -like 'LOCKED_BY_POLICY:*') {
                     $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $plan `
-                                -Action 'Skipped (locked by policy)' -Detail $msg -Mode $mode -DesiredValue $rowDesired))
+                                -Action 'Skipped (locked by policy)' -Detail $msg -Mode $mode -DesiredValue $rowDesired -GroupRule $groupRule))
                     Write-Warning "  $envName : locked by an environment-group policy -- skipped."
                 }
                 else {
                     $errors[$envId] = $msg
                     $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $plan `
-                                -Action 'Error (write)' -Detail $msg -Mode $mode -DesiredValue $rowDesired))
+                                -Action 'Error (write)' -Detail $msg -Mode $mode -DesiredValue $rowDesired -GroupRule $groupRule))
                     Write-Warning "  $envName : write failed -- $msg"
                 }
+                continue
             }
+
+            # Read back so TenantPoolDraw_After is what the service holds, not what we intended.
+            $verify = Confirm-PPXTenantPoolChange -EnvironmentId $envId -DesiredValue $rowDesired -AccessToken $token -TokenFactory $tokenFactory
+            $plan.AfterValue = $verify.AfterValue
+            $done = if ($plan.Action -eq 'Create') { 'CreatedAllocation' } else { 'Changed' }
+            $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $plan `
+                        -Action $done -Detail $verify.Detail -Mode $mode -DesiredValue $rowDesired -GroupRule $groupRule))
+            if ($verify.Status -eq 'Verified') { Write-Host "  $envName : $done -- TenantPool=$($verify.AfterValue) (verified)" }
+            else { Write-Warning "  $envName : $done -- $($verify.Detail)" }
         }
         Write-Progress -Activity "Copilot Credit tenant-pool draw ($mode)" -Completed
         $rowArray = $rows.ToArray()
@@ -472,8 +517,10 @@ No tenant ID configured. This tool never ships with a tenant baked in -- set you
             ${function:ConvertTo-PPXTenantPoolRow}          = [scriptblock]::Create($using:fnConvertRowSrc)
             ${function:Get-PPXNestedValue}                  = [scriptblock]::Create($using:fnNestedValueSrc)
             ${function:Get-PPXPowerPlatformToken}           = [scriptblock]::Create($using:fnTokenSrc)
+            ${function:Confirm-PPXTenantPoolChange}         = [scriptblock]::Create($using:fnConfirmSrc)
 
             $detailById   = $using:detailById
+            $groupRules   = $using:groupRules
             $mode         = $using:mode
             $Apply        = $using:Apply
             $Force        = $using:Force
@@ -495,6 +542,8 @@ No tenant ID configured. This tool never ships with a tenant baked in -- set you
             $detail  = if ($detailById.ContainsKey($envId)) { $detailById[$envId] } else { $null }
             $envName = [string] (Get-PPXNestedValue $detail 'properties.displayName' -Default $envId)
             $rowDesired = if ($desiredBound) { [bool] $DrawFromTenantCapacity } else { [bool] $perRowDesired[$envId] }
+            $groupId    = [string] (Get-PPXNestedValue $detail 'properties.environmentGroupId' -Default '')
+            $groupRule  = if ($groupId -and $groupRules.ContainsKey($groupId)) { $groupRules[$groupId] } else { $null }
             Write-Host "  $envName : starting."
 
             try {
@@ -503,7 +552,7 @@ No tenant ID configured. This tool never ships with a tenant baked in -- set you
             catch {
                 $errors[$envId] = $_.Exception.Message
                 $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $null `
-                            -Action 'Error (read)' -Detail $_.Exception.Message -Mode $mode -DesiredValue $rowDesired))
+                            -Action 'Error (read)' -Detail $_.Exception.Message -Mode $mode -DesiredValue $rowDesired -GroupRule $groupRule))
                 Write-Warning "  $envName : read failed -- $($_.Exception.Message)"
                 return
             }
@@ -512,15 +561,35 @@ No tenant ID configured. This tool never ships with a tenant baked in -- set you
                 $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $null `
                             -Action 'N/A (no allocation surface)' `
                             -Detail 'Licensing GET returned HTTP 404 -- no Copilot Credit allocation surface for this environment. Pass -CreateAllocationIfMissing to create one.' `
-                            -Mode $mode -DesiredValue $rowDesired))
+                            -Mode $mode -DesiredValue $rowDesired -GroupRule $groupRule))
                 return
             }
 
             $plan = Resolve-PPXTenantPoolChange -CurrentAllocation $current -EnvironmentId $envId -DesiredValue $rowDesired -Force:$Force
 
+            # A published environment-group rule manages this setting: never PATCH (the API would
+            # reject it with TenantPoolLockedByPolicy), in dry run and -Apply alike. -Force does
+            # not override this.
+            if ($groupRule -and $groupRule.Governed -eq $true) {
+                $groupValue = if ($null -ne $groupRule.Value) { "$($groupRule.Value)" } else { 'unknown' }
+                if ($plan.Action -eq 'NoChange' -or "$($plan.BeforeValue)" -eq "$rowDesired") {
+                    $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $plan `
+                                -Action 'NoChange' -Detail "Already at the desired value. Managed by environment group rule (DrawFromTenantCreditPool=$groupValue)." `
+                                -Mode $mode -DesiredValue $rowDesired -GroupRule $groupRule))
+                    return
+                }
+                $plan.AfterValue = $plan.BeforeValue
+                $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $plan `
+                            -Action 'Skipped (locked by policy)' `
+                            -Detail "This environment is part of environment group $groupId, whose published rule 'Cost controls - Draw from tenant credit pool' (DrawFromTenantCreditPool=$groupValue) manages this setting. Change the group rule, or remove the environment from the group." `
+                            -Mode $mode -DesiredValue $rowDesired -GroupRule $groupRule))
+                Write-Warning "  $envName : managed by environment-group rule (DrawFromTenantCreditPool=$groupValue) -- skipped."
+                return
+            }
+
             if ($plan.Action -eq 'NoChange') {
                 $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $plan `
-                            -Action 'NoChange' -Detail 'Already at the desired value.' -Mode $mode -DesiredValue $rowDesired))
+                            -Action 'NoChange' -Detail 'Already at the desired value.' -Mode $mode -DesiredValue $rowDesired -GroupRule $groupRule))
                 return
             }
 
@@ -530,31 +599,37 @@ No tenant ID configured. This tool never ships with a tenant baked in -- set you
                     "No MCSMessages allocation exists; -Apply would create one with allocated=0 and TenantPool=$rowDesired."
                 } else { '' }
                 $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $plan `
-                            -Action $would -Detail $note -Mode $mode -DesiredValue $rowDesired))
+                            -Action $would -Detail $note -Mode $mode -DesiredValue $rowDesired -GroupRule $groupRule))
                 return
             }
 
             try {
                 $null = Set-PPXEnvironmentCreditAllocation -Body $plan.PatchBody -AccessToken $token -TokenFactory $tokenFactory
-                $done = if ($plan.Action -eq 'Create') { 'CreatedAllocation' } else { 'Changed' }
-                $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $plan `
-                            -Action $done -Detail '' -Mode $mode -DesiredValue $rowDesired))
-                Write-Host "  $envName : $done -- TenantPool=$rowDesired"
             }
             catch {
                 $msg = $_.Exception.Message
                 if ($msg -like 'LOCKED_BY_POLICY:*') {
                     $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $plan `
-                                -Action 'Skipped (locked by policy)' -Detail $msg -Mode $mode -DesiredValue $rowDesired))
+                                -Action 'Skipped (locked by policy)' -Detail $msg -Mode $mode -DesiredValue $rowDesired -GroupRule $groupRule))
                     Write-Warning "  $envName : locked by an environment-group policy -- skipped."
                 }
                 else {
                     $errors[$envId] = $msg
                     $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $plan `
-                                -Action 'Error (write)' -Detail $msg -Mode $mode -DesiredValue $rowDesired))
+                                -Action 'Error (write)' -Detail $msg -Mode $mode -DesiredValue $rowDesired -GroupRule $groupRule))
                     Write-Warning "  $envName : write failed -- $msg"
                 }
+                return
             }
+
+            # Read back so TenantPoolDraw_After is what the service holds, not what we intended.
+            $verify = Confirm-PPXTenantPoolChange -EnvironmentId $envId -DesiredValue $rowDesired -AccessToken $token -TokenFactory $tokenFactory
+            $plan.AfterValue = $verify.AfterValue
+            $done = if ($plan.Action -eq 'Create') { 'CreatedAllocation' } else { 'Changed' }
+            $rows.Add((ConvertTo-PPXTenantPoolRow -EnvironmentId $envId -EnvironmentDetail $detail -Plan $plan `
+                        -Action $done -Detail $verify.Detail -Mode $mode -DesiredValue $rowDesired -GroupRule $groupRule))
+            if ($verify.Status -eq 'Verified') { Write-Host "  $envName : $done -- TenantPool=$($verify.AfterValue) (verified)" }
+            else { Write-Warning "  $envName : $done -- $($verify.Detail)" }
         }
 
         $rowArray = @($concurrentRows)

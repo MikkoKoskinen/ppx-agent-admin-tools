@@ -51,6 +51,11 @@ function Export-PPXReport {
         $csvPath = Join-Path $outputFolder "CopilotCreditTenantPool_$timestamp.csv"
     }
 
+    # Normalize to a clean absolute path (collapses the '..\..\..' segments; resolves a relative
+    # -OutputPath against the current PowerShell location) so the printed report path is readable.
+    $csvPath      = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($csvPath)
+    $outputFolder = Split-Path -Parent $csvPath
+
     if ($outputFolder -and -not (Test-Path -Path $outputFolder)) {
         $null = New-Item -ItemType Directory -Path $outputFolder -Force
     }
@@ -79,12 +84,25 @@ function Export-PPXReport {
     foreach ($g in $byAction) { $lines += "  $($g.Name): $($g.Count)" }
     $lines += ''
 
+    $groupGoverned = @($rows | Where-Object { "$($_.GroupRuleGoverned)" -eq 'True' }).Count
+    $groupUnknown  = @($rows | Where-Object { "$($_.GroupRuleGoverned)" -eq 'Unknown' }).Count
+    if ($groupGoverned + $groupUnknown -gt 0) {
+        $lines += "$groupGoverned target environment(s) are governed by an environment-group 'Draw from tenant credit pool' rule; $groupUnknown could not be checked (GroupRuleGoverned = Unknown)."
+        $lines += ''
+    }
+
     if ($Mode -eq 'DryRun') {
         $lines += "*** DRY RUN -- NOTHING WAS WRITTEN. $wouldChange environment(s) would be changed. Re-run the same command with -Apply to make the change. ***"
         $lines += ''
     }
     else {
+        $appliedRows = @($rows | Where-Object { $_.Action -in @('Changed', 'CreatedAllocation') })
+        $verified    = @($appliedRows | Where-Object { $_.TenantPoolDraw_After -in @('True', 'False') }).Count
+        $pending     = @($appliedRows | Where-Object { "$($_.TenantPoolDraw_After)" -like 'Pending*' }).Count
+        $unverified  = @($appliedRows | Where-Object { $_.TenantPoolDraw_After -eq 'Unverified' }).Count
         $lines += "$changed environment(s) were changed (PATCH accepted); $locked skipped as locked by an environment-group policy; $($Errors.Count) errored."
+        $lines += "Read-back after PATCH: $verified verified, $pending not yet visible (replication can take up to ~15 minutes), $unverified could not be read back."
+        if ($pending + $unverified -gt 0) { $lines += 'Re-run the same command without -Apply later: confirmed environments show NoChange.' }
         $lines += ''
     }
 
@@ -110,15 +128,21 @@ function Export-PPXReport {
         '  (TenantPool = True) with no allocation are reported as NoChange and never written.'
         ''
         'Known limitations:'
-        '- Environments governed by a published environment-group rule for this setting cannot be'
-        '  changed here (the API returns TenantPoolLockedByPolicy); they show as'
-        '  "Skipped (locked by policy)". Change/republish the group rule, or remove the environment'
-        '  from the group, then re-run.'
+        '- Environments governed by a published environment-group rule "Cost controls - Draw from'
+        '  tenant credit pool" cannot be changed here. The tool reads the group rules up front'
+        '  (GroupRuleGoverned / GroupRuleValue columns) and reports a differing request as'
+        '  "Skipped (locked by policy)" in dry runs and -Apply, without writing. Change/republish the'
+        '  group rule, or remove the environment from the group, then re-run.'
+        '- The group-rule check relies on the rule-set id CostControlsDrawFromTenantCreditPool in the'
+        '  rule-based policies API, which Microsoft does not document. If it changes, or the lookup'
+        '  fails (GroupRuleGoverned = Unknown), the write error TenantPoolLockedByPolicy is still'
+        '  caught and reported as "Skipped (locked by policy)".'
         '- Environments with no Copilot Credit allocation surface (licensing GET returns HTTP 404 --'
         '  not a Dataverse environment, or not eligible for Copilot Credits) show as'
         '  "N/A (no allocation surface)" and are never written.'
         '- Up to ~15 minutes of replication latency: a read taken immediately after a write may still'
-        '  show the previous value. The CSV records the intended post-change value, not a re-read.'
+        '  show the previous value. TenantPoolDraw_After is read back a few seconds after the write;'
+        '  "Pending (read-back: ...)" means the new value was not visible yet -- confirm with a later dry run.'
         '- Point-in-time: another administrator, or a later environment-group rule publish, can change'
         '  the setting again after this run.'
         '- API: PATCH/GET https://api.powerplatform.com/licensing/allocationsByEnvironment,'

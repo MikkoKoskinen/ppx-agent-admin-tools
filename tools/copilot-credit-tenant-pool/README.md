@@ -15,14 +15,14 @@ live tenant: dry runs across a real 20+ environment tenant (all `Action` outcome
 `N/A (no allocation surface)`), and `-CreateAllocationIfMissing` dry run correctly turning one of those
 404 environments into a `WouldCreateAllocation` row. The PATCH endpoint's upsert behaviour (it creates
 an allocation for an environment that has none, rather than 404ing) was independently confirmed
-directly against the live API. `-Apply` itself (writing a `TenantPool` change to an existing
-allocation, and `-Apply` combined with `-CreateAllocationIfMissing`) uses the same, already-verified
-PATCH call but has not yet been run to completion through this cmdlet — do a small `-Apply` on one or
-two environments first before a tenant-wide apply. The `TenantPoolLockedByPolicy` handling is coded
-from Microsoft's documented behaviour but has not yet been exercised against a live policy-locked
-environment either. The concurrent processing added for `-ThrottleLimit` (see below) has been verified
-against mocked reads/writes but not yet run end-to-end against a live tenant — the same "small `-Apply`
-first" caution applies.
+directly against the live API. A tenant-wide `-AllEnvironments -Apply` run with the default concurrent
+processing (`-ThrottleLimit 5`) has been run to completion against a live 25-environment tenant
+(3 `Changed`, 19 `NoChange`, 3 `N/A (no allocation surface)`, no errors). Still unexercised live:
+`-Apply` combined with `-CreateAllocationIfMissing` (the underlying PATCH upsert is confirmed, the
+cmdlet path is not), the post-PATCH read-back verification (tested with mocked reads only), and a
+genuinely `TenantPoolLockedByPolicy`-locked environment (coded from Microsoft's documented behaviour).
+The up-front environment-group rule check (`GroupRuleGoverned` / `GroupRuleValue`) is confirmed live: a tenant-wide dry run marked every
+environment in the governed groups `Skipped (locked by policy)` with `GroupRuleGoverned = True`.
 
 ## What it does
 
@@ -45,8 +45,10 @@ written back unchanged.
 - Change the allocated credit amount, or the `Alert` / `PayGo` / `Deny` rules — those pass through
   untouched.
 - Manage agent-level monthly limits, pay-as-you-go billing plans, or environment-group rules.
-- Override a **published environment-group rule** for this setting — the API rejects that
-  (`TenantPoolLockedByPolicy`); such environments are reported as `Skipped (locked by policy)`.
+- Override a **published environment-group rule** "Cost controls - Draw from tenant credit pool" —
+  the group manages the setting and the API rejects a change (`TenantPoolLockedByPolicy`). The tool
+  reads the group rules before it starts (`GroupRuleGoverned` / `GroupRuleValue` columns) and reports
+  a differing request as `Skipped (locked by policy)`, in dry runs too, without writing.
 - Anything for environments with no Copilot Credit allocation surface (licensing `GET` → HTTP 404) —
   reported as `N/A (no allocation surface)` — *unless* `-CreateAllocationIfMissing` is given (see
   below).
@@ -63,6 +65,8 @@ written back unchanged.
 - Power Platform Administrator or Global Administrator (a role that can manage licensing and
   capacity)
 - Must have signed into the Power Platform admin center at least once
+- The same role reads the environment-group rules (rule-based policies in the governance API) for
+  the group-rule check
 
 ## Usage
 
@@ -219,11 +223,13 @@ One row per target environment.
 | `EnvironmentType` | Production / Sandbox / Trial / Developer / Default / Dataverse for Teams |
 | `IsManagedEnvironment` | `properties.isManaged` |
 | `EnvironmentGroup` / `EnvironmentGroupId` | Blank if the environment is not in a group — useful context for a `Skipped (locked by policy)` row |
+| `GroupRuleGoverned` | `True` when the environment's group has a published "Cost controls - Draw from tenant credit pool" rule, so the group manages this setting. `False` when not in a group or the group has no such rule. `Unknown` when the group rules could not be read |
+| `GroupRuleValue` | The group rule's value (`True` / `False`) when `GroupRuleGoverned = True`; blank otherwise |
 | `CurrencyType` | Always `MCSMessages` |
 | `AllocatedCredits` | The environment's current allocated Copilot Credits (preserved, not changed). Blank when no allocation exists |
 | `TenantPoolDraw_Before` | `True` / `False`, or `Default (True) - …` when there is no allocation / no `TenantPool` rule |
 | `DesiredValue` | The value requested for this run |
-| `TenantPoolDraw_After` | The value in effect after this run (or after `-Apply` would run) |
+| `TenantPoolDraw_After` | With `-Apply`: the value read back from the API after the PATCH — `Pending (read-back: …)` if the new value is not visible yet (replication can take up to ~15 minutes), `Unverified` if the read-back failed. Dry run: what `-Apply` would set |
 | `OtherEnforcementRules` | e.g. `Alert=True; PayGo=False; Deny=False` — shown to prove they were not touched |
 | `Action` | `NoChange` / `WouldChange` / `WouldCreateAllocation` / `Changed` / `CreatedAllocation` / `Skipped (locked by policy)` / `Skipped (declined)` / `N/A (no allocation surface)` / `Error (read)` / `Error (write)` |
 | `Mode` | `DryRun` / `Apply` |
@@ -234,12 +240,19 @@ One row per target environment.
 - Only the `TenantPool` rule is written; `allocated`, `autoAllocated`, and the other enforcement
   rules are echoed back unchanged.
 - Environments governed by a published environment-group rule for this setting cannot be changed
-  here (`TenantPoolLockedByPolicy`) — `Skipped (locked by policy)`.
+  here. They are detected up front (`GroupRuleGoverned = True`) and a differing request is
+  `Skipped (locked by policy)` in dry run and `-Apply`; the `TenantPoolLockedByPolicy` write error is
+  still caught as a fallback.
+- The group-rule check uses the rule-set id `CostControlsDrawFromTenantCreditPool` from the
+  rule-based policies API, which Microsoft does not document
+  ([ADR-0008](../../docs/decisions/0008-tenant-pool-group-rule-detection.md)). If it changes, or
+  the lookup fails (`GroupRuleGoverned = Unknown`), only the write-error fallback is left.
 - Environments with no Copilot Credit allocation surface (HTTP 404) are never written —
   `N/A (no allocation surface)` — unless `-CreateAllocationIfMissing` is given, which creates a
   fresh `allocated = 0` allocation for them instead.
 - Up to ~15 minutes of replication latency: a read straight after a write may still show the old
-  value. The CSV records the intended post-change value, not a re-read.
+  value. `TenantPoolDraw_After` is read back a few seconds after the write; if the new value is not
+  visible yet it shows `Pending (read-back: …)` — re-run as a dry run later to confirm.
 - Point-in-time: another admin, or a later environment-group rule publish, can change it again.
 - API `licensing/allocationsByEnvironment`, api-version `2024-10-01`, currency `MCSMessages`. The
   enforcement-rule model is subject to change by Microsoft.

@@ -24,6 +24,11 @@ function ConvertTo-PPXTenantPoolRow {
         'DryRun' or 'Apply'.
     .PARAMETER DesiredValue
         The requested TenantPool value for this run.
+    .PARAMETER GroupRule
+        The environment's group entry from Get-PPXGroupTenantPoolRule ($null when the environment
+        has no group or the lookup did not run). Fills GroupRuleGoverned / GroupRuleValue:
+        GroupRuleGoverned is False with no group, Unknown when the lookup failed, else True/False.
+        GroupRuleValue is the group rule's DrawFromTenantCreditPool value when governed.
     #>
     [CmdletBinding()]
     param(
@@ -39,8 +44,16 @@ function ConvertTo-PPXTenantPoolRow {
 
         [Parameter(Mandatory)] [ValidateSet('DryRun', 'Apply')] [string] $Mode,
 
-        [Parameter(Mandatory)] [bool] $DesiredValue
+        [Parameter(Mandatory)] [bool] $DesiredValue,
+
+        [AllowNull()] $GroupRule
     )
+
+    $groupId = [string] (Get-PPXNestedValue $EnvironmentDetail 'properties.environmentGroupId' -Default '')
+    $governed = if (-not $groupId) { 'False' }
+                elseif ($null -eq $GroupRule -or $null -eq $GroupRule.Governed) { 'Unknown' }
+                else { "$([bool] $GroupRule.Governed)" }
+    $groupValue = if ($governed -eq 'True' -and $null -ne $GroupRule.Value) { "$([bool] $GroupRule.Value)" } else { '' }
 
     [PSCustomObject][ordered]@{
         EnvironmentName        = [string] (Get-PPXNestedValue $EnvironmentDetail 'properties.displayName' -Default '')
@@ -48,7 +61,9 @@ function ConvertTo-PPXTenantPoolRow {
         EnvironmentType        = [string] (Get-PPXNestedValue $EnvironmentDetail 'properties.environmentType' -Default '')
         IsManagedEnvironment   = Get-PPXNestedValue $EnvironmentDetail 'properties.isManaged' -Default ''
         EnvironmentGroup       = [string] (Get-PPXNestedValue $EnvironmentDetail 'properties.environmentGroup' -Default '')
-        EnvironmentGroupId     = [string] (Get-PPXNestedValue $EnvironmentDetail 'properties.environmentGroupId' -Default '')
+        EnvironmentGroupId     = $groupId
+        GroupRuleGoverned      = $governed
+        GroupRuleValue         = $groupValue
         CurrencyType           = if ($Plan) { $Plan.CurrencyType } else { 'MCSMessages' }
         AllocatedCredits       = if ($Plan -and $null -ne $Plan.AllocatedCredits) { $Plan.AllocatedCredits } else { '' }
         TenantPoolDraw_Before  = if ($Plan) { $Plan.BeforeLabel } else { '' }

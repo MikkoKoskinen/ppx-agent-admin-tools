@@ -11,8 +11,6 @@
 # Deliberate copy of tools/custom-connector-usage/private/Get-PPXPowerPlatformToken.ps1 -- the PPX
 # tools are self-contained by design. Extracting the shared auth code to tools/_shared is a tracked
 # follow-up for all three tools.
-$script:PPXPowerPlatformResourceUrl = 'https://api.powerplatform.com'
-
 function Get-PPXPowerPlatformToken {
     <#
     .SYNOPSIS
@@ -55,8 +53,12 @@ function Get-PPXPowerPlatformToken {
         $null = Connect-AzAccount @connectParams
     }
 
-    Write-Verbose "Requesting a delegated token for $script:PPXPowerPlatformResourceUrl"
-    $tokenResponse = Get-AzAccessToken -ResourceUrl $script:PPXPowerPlatformResourceUrl -ErrorAction Stop
+    # Defined inside the function (not at script scope): this function is rebuilt from its source
+    # text inside ForEach-Object -Parallel runspaces, where script-scope variables do not exist.
+    $resourceUrl = 'https://api.powerplatform.com'
+
+    Write-Verbose "Requesting a delegated token for $resourceUrl"
+    $tokenResponse = Get-AzAccessToken -ResourceUrl $resourceUrl -ErrorAction Stop
 
     # Az.Accounts 5.x returns Token as a SecureString by default; older versions return a plain string.
     if ($tokenResponse.Token -is [System.Security.SecureString]) {

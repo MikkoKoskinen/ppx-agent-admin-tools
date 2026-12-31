@@ -2,7 +2,7 @@
 
 Technical change history for the PPX Agent Admin Tools repository. For usage and an overview, read
 [README.md](https://github.com/MikkoKoskinen/ppx-agent-admin-tools/blob/main/README.md); for settings and authentication, [SETTINGS.md](https://github.com/MikkoKoskinen/ppx-agent-admin-tools/blob/main/SETTINGS.md). For the reasoning
-behind non-obvious decisions and bug investigations, see [docs/decisions/](https://github.com/MikkoKoskinen/ppx-agent-admin-tools/blob/main/docs/decisions/README.md).
+behind non-obvious decisions and bug investigations, see the decision records indexed in [README.md § Decisions](https://github.com/MikkoKoskinen/ppx-agent-admin-tools/blob/main/README.md#decisions) (files under `docs/decisions/`).
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project aims to
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). This is the first tagged release.
@@ -13,6 +13,17 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). This is the f
 
 ### Added
 
+- **Copilot Credit — Tenant Pool Draw**: detects environments whose environment group has a
+published "Cost controls - Draw from tenant credit pool" rule, which manages the setting for them.
+New `Get-PPXGroupTenantPoolRule` reads the rule-based policies API once per run
+(`GET governance/ruleBasedPolicies` plus each target group's `assignments`) and finds the rule set
+`CostControlsDrawFromTenantCreditPool`. Two new CSV columns, `GroupRuleGoverned` (`True` / `False` /
+`Unknown`) and `GroupRuleValue`. A governed environment whose value differs from the request is now
+`Skipped (locked by policy)` in dry runs too, with no `PATCH` sent (before, only `-Apply` found out,
+from the `TenantPoolLockedByPolicy` write error, which is still handled as a fallback). The run
+summary counts governed and unchecked environments. Confirmed live in a tenant-wide dry run. The
+rule-set id is undocumented; see
+[ADR-0008](https://github.com/MikkoKoskinen/ppx-agent-admin-tools/blob/main/docs/decisions/0008-tenant-pool-group-rule-detection.md).
 - **Agent SharePoint Connections** (new tool, first version, experimental): `Get-PPXAgentSharePointConnections`
 lists Copilot Studio agents that use SharePoint as a knowledge source, with the SharePoint URLs, one
 row per source. Agents and environments come from the Inventory API (whole tenant, or only the
@@ -45,6 +56,13 @@ API has no bulk/batch endpoint — every environment still needs its own `GET` a
 `-WhatIf` and `-Confirm` always fall back to the original one-environment-at-a-time loop (PowerShell
 cannot show a `What if:` line or confirmation prompt from inside a parallel runspace), so
 `-ThrottleLimit` only has an effect on a plain `-Apply` run.
+- **Copilot Credit — Tenant Pool Draw**: read-back verification after `-Apply`. After each accepted
+`PATCH`, the new `Confirm-PPXTenantPoolChange` reads the environment again (one re-read after
+3 seconds if needed) and `TenantPoolDraw_After` now records the value the API returns instead of the
+value the run meant to write. Because the licensing API can take up to ~15 minutes to replicate, a
+read-back that still shows the old value is reported as `Pending (read-back: …)` rather than as an
+error; a failed read-back gives `Unverified`. The `.limitations.txt` run summary adds a read-back
+tally (verified / not yet visible / could not be read). Adds one `GET` per changed environment only.
 
 ### Changed
 
@@ -57,6 +75,34 @@ longer supported by this tool.
 observed) and the `-CreateAllocationIfMissing` dry-run path and underlying PATCH upsert behaviour both
 confirmed live. `-Apply` itself (via this cmdlet) and the `TenantPoolLockedByPolicy` path remain
 unexercised in production — see the tool's own README status note.
+- **Copilot Credit — Tenant Pool Draw**: a tenant-wide `-AllEnvironments -Apply` run with concurrent
+processing has now completed against a live 25-environment tenant (3 `Changed`, 19 `NoChange`,
+3 `N/A (no allocation surface)`, no errors). Status notes in the tool's README and solution document
+updated; `-Apply` with `-CreateAllocationIfMissing`, the new read-back step, and the
+`TenantPoolLockedByPolicy` path remain unexercised live.
+
+### Fixed
+
+- **Copilot Credit — Tenant Pool Draw**: every licensing call in a default (concurrent) run failed
+with `Invalid URI: The hostname could not be parsed.`, so every environment was reported
+`Error (read)`. The API URL and api-version were `$script:` variables set at the top of the
+`Get-/Set-PPXEnvironmentCreditAllocation.ps1` files, outside the functions; the
+`ForEach-Object -Parallel` runspaces rebuild only the function bodies, so the URL was empty there.
+The constants now live inside the functions. The same fix is applied to
+`Get-PPXPowerPlatformToken` (token resource URL), which would otherwise have failed on a mid-run
+401 token refresh. `-WhatIf` / `-Confirm` runs (sequential) were not affected. See
+[ADR-0007](https://github.com/MikkoKoskinen/ppx-agent-admin-tools/blob/main/docs/decisions/0007-parallel-runspaces-and-script-scope.md).
+- **Copilot Credit — Tenant Pool Draw**: the console no longer prints the target-count line twice,
+and the printed report and `.limitations.txt` paths are now clean absolute paths (previously
+`...\private\..\..\..\reports\...`; a relative `-OutputPath` now resolves against the current
+PowerShell location).
+
+### Removed
+
+- Duplicate copies of ADR-0001 … ADR-0006 in the `docs/` root. They were identical to the files in
+`docs/decisions/`, which is where every link points. The CHANGELOG intro link to the decision
+records, which pointed at a non-existent `docs/decisions/README.md`, now points to the index in
+`README.md`.
 
 ## [0.1.0] — 2026-09-13
 
